@@ -19,6 +19,12 @@ struct MenuView: View {
             }
             Divider()
         }
+        if let notice = model.transcription.accuracyUpdateNotice {
+            warningBanner(title: "Accuracy Model Updated", message: notice) {
+                model.transcription.clearAccuracyUpdateNotice()
+            }
+            Divider()
+        }
         if let notice = model.inputNotice {
             warningBanner(title: "Microphone Switched", message: notice) {
                 model.clearInputNotice()
@@ -97,13 +103,18 @@ struct MenuView: View {
 
         if !model.transcriptHistory.isEmpty {
             Menu("Transcript History") {
-                ForEach(Array(model.transcriptHistory.enumerated()), id: \.offset) { _, transcript in
-                    Button(model.transcriptHistoryLabel(for: transcript)) {
-                        model.copyTranscript(transcript)
+                ForEach(model.transcriptHistory) { entry in
+                    Button(model.transcriptHistoryLabel(for: entry.text)) {
+                        model.copyTranscript(entry.text)
                     }
                 }
 
                 Divider()
+
+                Button("Correct Transcript…") {
+                    openWindow(id: CorrectionWindow.id)
+                    NSApp.activate()
+                }
 
                 Button("Clear History") {
                     model.clearTranscriptHistory()

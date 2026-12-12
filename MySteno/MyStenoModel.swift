@@ -25,7 +25,7 @@ final class MyStenoModel {
     private(set) var isFileTranscribing = false
     private(set) var isCancellingFile = false
     private(set) var statusMessage = "Starting…"
-    private(set) var transcriptHistory: [String] = []
+    private(set) var transcriptHistory: [TranscriptEntry] = []
     private(set) var lastFileOutputURL: URL?
     private(set) var lastError: String?
     private(set) var inputNotice: String?
@@ -38,6 +38,7 @@ final class MyStenoModel {
     let transcription = TranscriptionCoordinator()
     let outputFolder = OutputFolderStore()
     let audioInputDevices = AudioInputDeviceStore()
+    let vocabulary = VocabularyStore()
 
     @ObservationIgnored private lazy var recorder = makeRecorder()
     private var vad: VadManager?
@@ -101,6 +102,14 @@ final class MyStenoModel {
 
     func clearTranscriptHistory() {
         transcriptHistory.removeAll()
+    }
+
+    @discardableResult
+    func replaceTranscript(_ id: TranscriptEntry.ID, with corrected: String) -> Bool {
+        let trimmed = corrected.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = transcriptHistory.firstIndex(where: { $0.id == id }) else { return false }
+        transcriptHistory[index].text = trimmed
+        return true
     }
 
     func copyTranscript(_ text: String) {
@@ -175,6 +184,14 @@ final class MyStenoModel {
         } catch {
             statusMessage = "Install failed"
             recordError("Could not install \(model.displayName): \(error.localizedDescription)")
+        }
+    }
+
+    func removeLegacyAccuracyModel() {
+        do {
+            try transcription.removeLegacyAccuracy()
+        } catch {
+            recordError("Could not remove the previous Accuracy model: \(error.localizedDescription)")
         }
     }
 
@@ -469,12 +486,18 @@ final class MyStenoModel {
 
             statusMessage = "Transcribing · \(selectedModelName)"
             let inferenceStart = ContinuousClock.now
-            let text = try await transcription.transcribe(preparedSpeech)
+            let output = try await transcription.transcribe(
+                preparedSpeech,
+                vocabulary: vocabulary.plan(),
+                booster: vocabulary.booster
+            )
+            let text = output.text
             Self.performanceLogger.info(
                 "Voice inference=\(inferenceStart.duration(to: .now), privacy: .public) endToEnd=\(requestStart.duration(to: .now), privacy: .public) preparedSamples=\(preparedSpeech.retainedSampleCount, privacy: .public)"
             )
             try Task.checkCancellation()
             guard currentVoiceJobID == jobID, !isRecording, !isFileTranscribing else { return }
+            vocabulary.recordSightings(output.sightedTerms)
             addTranscriptToHistory(text)
             setReadyStatus()
             if shouldPasteToActiveField {
@@ -528,11 +551,16 @@ final class MyStenoModel {
             try Task.checkCancellation()
 
             statusMessage = "Transcribing file · \(selectedModelName)"
-            let text = try await transcription.transcribe(preparedSpeech)
+            let output = try await transcription.transcribe(
+                preparedSpeech,
+                vocabulary: vocabulary.plan(),
+                booster: vocabulary.booster
+            )
             try Task.checkCancellation()
 
-            let outputURL = try writeTranscript(text, sourceURL: sourceURL)
+            let outputURL = try writeTranscript(output.text, sourceURL: sourceURL)
             lastFileOutputURL = outputURL
+            vocabulary.recordSightings(output.sightedTerms)
             setReadyStatus()
             await notifications.send(
                 title: "Transcription complete",
@@ -645,7 +673,7 @@ final class MyStenoModel {
     }
 
     private func addTranscriptToHistory(_ text: String) {
-        transcriptHistory.insert(text, at: 0)
+        transcriptHistory.insert(TranscriptEntry(id: UUID(), text: text), at: 0)
         if transcriptHistory.count > maximumTranscriptHistory {
             transcriptHistory.removeLast(transcriptHistory.count - maximumTranscriptHistory)
         }
@@ -728,6 +756,11 @@ final class MyStenoModel {
         lastError = detail
         Self.logger.error("\(detail, privacy: .public)")
     }
+}
+
+struct TranscriptEntry: Identifiable, Equatable {
+    let id: UUID
+    var text: String
 }
 
 private enum FileTranscriptionError: LocalizedError {

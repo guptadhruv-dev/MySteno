@@ -12,33 +12,37 @@
 - **It works everywhere.** Dictate into any app: email, documents, chat, code editors, the browser.
 - **It stays out of the way.** MySteno lives in the menu bar, uses no CPU while idle, and needs just 100–175 MB of memory.
 - **It transcribes files too.** Choose a WAV, M4A, MP3, AIFF, or CAF recording and get a text file back.
+- **It learns your words.** Optionally, MySteno learns the names and jargon you use, from your fixes and your project folders, and spells them your way. Built for developers first.
 
 ## Two modes
 
 | Mode | Model | Best for | Speed on an M5 Pro |
 | --- | --- | --- | --- |
 | **Speed** (default) | NVIDIA Parakeet Unified EN 0.6B | Everyday dictation | ~145× real time |
-| **Accuracy** | Cohere Transcribe 03-2026 | Noisy audio, difficult recordings | ~6× real time (about 1.5 s per dictation) |
+| **Accuracy** | Cohere Transcribe 2.0 | Noisy audio, difficult recordings | ~10× real time (under a second per dictation) |
 
-Speed is the right choice for almost everyone. Accuracy runs Cohere Transcribe, which led Hugging Face's Open ASR Leaderboard across diverse speech benchmarks, giving it an edge on heavy accents, background noise, and challenging real-world recordings where clean studio benchmarks don't tell the full story.
+Speed is the right choice for almost everyone. Accuracy runs Cohere Transcribe 2.0, a larger encoder-decoder model with an edge on heavy accents, background noise, and challenging real-world recordings where clean studio benchmarks don't tell the full story. By default Accuracy also leaves out filler words like “um” and false starts; you can turn that off in Preferences.
 
 ## Benchmarks
 
-Measured on an Apple M5 Pro (macOS 27) with [FluidAudio](https://github.com/FluidInference/FluidAudio) 0.18.4 on LibriSpeech.
+Measured on an Apple M5 Pro (macOS 27) with [FluidAudio](https://github.com/FluidInference/FluidAudio) 0.18.7 on LibriSpeech.
 
 | Engine | Test set | Word error rate | Throughput |
 | --- | --- | ---: | ---: |
-| Speed - Parakeet Unified (int8, batch) | test-clean, all 2,620 files | **1.71%** | 147× |
-| Speed - Parakeet Unified (int8, batch) | test-other (noisy), all 2,939 files | **3.18%** | 140× |
-| Accuracy - Cohere Transcribe (q8) | test-clean, 300 files | **2.18%** mean per file | 6.1× |
+| Speed - Parakeet Unified (int8, batch) | test-clean, all 2,620 files | **1.69%** | 177× |
+| Speed - Parakeet Unified (int8, batch) | test-other (noisy), all 2,939 files | **3.21%** | 164× |
+| Accuracy - Cohere Transcribe 2.0 | test-clean, first 300 files | **0.92%** | 12× |
+| Accuracy - Cohere Transcribe 2.0 | test-other (noisy), first 300 files | **3.98%** | 9× |
 
-On clean audio (`test-clean`), both models perform nearly identically per file (2.20% vs. 2.18% mean per-file WER), while Cohere's larger encoder-decoder architecture provides stronger resilience on noisy or heavily accented speech. In FluidAudio's own same-harness comparison, Parakeet Unified also makes about **17% fewer errors** than Parakeet TDT v3, FluidAudio's default Parakeet model (2.16% vs. 2.6% mean per-file WER on `test-clean`), and writes punctuation and capitalization natively without a separate clean-up pass.
+On the same first 300 files, Speed scores 1.40% on test-clean and 4.70% on test-other, so Accuracy makes about a third fewer errors on clean speech and about 15% fewer on noisy speech. Accuracy's filler-word removal changed only 10 of those 600 transcripts (dropping words like "you know" and "ah") and cost under 0.1 percentage points against LibriSpeech's word-for-word references.
+
+**Vocabulary.** On synthesized developer sentences read by five macOS voices, turning on the built-in software terms raised the share of jargon written correctly from 54% to 72% with Speed and from 74% to 83% with Accuracy, and one correction per term (taught with a sixth voice) raised it to 75% and 86%. With vocabulary on, none of 1,600 LibriSpeech transcripts and none of 240 sentences full of look-alike ordinary words ("get", "swift", "helm") changed.
 
 ## Requirements
 
 - Apple silicon Mac running macOS 26.0 or later
 - 16 GB of memory or more recommended for Accuracy mode
-- About 600 MB of disk for Speed, with optionally about 2.2 GB for Accuracy
+- About 600 MB of disk for Speed, optionally about 4 GB for Accuracy and 100 MB for your vocabulary
 
 ## Install
 
@@ -48,7 +52,7 @@ Download `MySteno.zip` from the [latest release](../../releases/latest), or [bui
 2. Open it. A welcome window walks you through setup while the Speed model downloads: allow the microphone, then turn on MySteno under **Accessibility** so the shortcut works in every app and MySteno can paste for you. Each step ticks off by itself, and you can try a dictation right there.
 3. MySteno then lives in the menu bar, not the Dock. To see the welcome window again, choose **Setup Guide…** from the MySteno menu.
 
-If macOS says the app can't be opened because the developer can't be verified, open **System Settings → Privacy & Security** and click **Open Anyway**.
+**First launch:** MySteno isn't notarized by Apple (that needs a paid Apple Developer membership), so macOS blocks it the first time. Open it once and dismiss the warning, then go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to the MySteno message, and confirm. You only need to do this once. (Right-clicking the app and choosing **Open** no longer bypasses this on macOS 15 and later.)
 
 ## Use
 
@@ -68,10 +72,22 @@ Pick one under **Microphone** in the MySteno menu. **System Default** follows th
 
 Choose **Choose Audio File…** from the menu. The first time, pick a folder for transcripts (for example `~/Documents/MySteno Output`). Each file becomes a UTF-8 text file with the same name, and existing files are never overwritten (`interview.txt`, `interview-2.txt`, …).
 
+**Teach MySteno your words**
+
+Turn on **Use my vocabulary** in **Preferences → Vocabulary** (it downloads a 100 MB helper model). MySteno then:
+
+- knows common software terms such as Kubernetes, PostgreSQL, kubectl and OAuth (you can turn the built-in list off);
+- learns product, library and type names from project folders you add, and rescans them every few hours;
+- learns from your fixes: choose **Transcript History → Correct Transcript…**, fix the misheard words, and MySteno lists the names it will learn;
+- uses any words you add yourself.
+
+A learned word is only used when the audio supports it, so ordinary words like "get" or "swift" are left alone. MySteno keeps only the words themselves, never transcripts or file contents, and you can remove any word or forget everything it learned. Vocabulary is off by default.
+
 **Preferences**
 
 - **General:** launch at login, transcript output folder
-- **Transcription:** default mode, paragraph breaks after pauses (off by default), maximum recording length (30 minutes by default), install or remove models
+- **Transcription:** default mode, paragraph breaks after pauses (off by default), filler-word removal for Accuracy (on by default), maximum recording length (30 minutes by default), install or remove models
+- **Vocabulary:** turn your vocabulary on or off, built-in software terms, project folders to learn from, your words
 - **Shortcut:** change or reset the global shortcut
 
 ## Privacy
@@ -80,6 +96,7 @@ Choose **Choose Audio File…** from the menu. The first time, pick a folder for
 - The network is used only to download model files from Hugging Face.
 - Transcripts go only to the app you're typing in or the folder you choose. Pasting briefly uses the clipboard, then puts back what you had copied.
 - Transcript History stays in memory and is cleared when MySteno quits or when you choose **Clear History**. Notifications never contain transcript text.
+- Your vocabulary stores only words, how often they come up, and access to the folders you chose. Project folders are read, never changed.
 
 ## Troubleshooting
 
@@ -96,7 +113,7 @@ Choose **Choose Audio File…** from the menu. The first time, pick a folder for
 
 1. Turn off **Launch MySteno at login** in Preferences, then quit MySteno.
 2. Delete `MySteno.app`.
-3. Delete `~/Library/Containers/dev.guptadhruv.mysteno` (in Finder, **Go → Go to Folder…**). This removes the downloaded models (about 600 MB for Speed, plus about 2.2 GB for Accuracy) and MySteno's settings.
+3. Delete `~/Library/Containers/dev.guptadhruv.mysteno` (in Finder, **Go → Go to Folder…**). This removes the downloaded models (about 600 MB for Speed, plus about 4 GB for Accuracy and 100 MB for vocabulary), your vocabulary, and MySteno's settings.
 4. Optionally, remove MySteno from **Microphone** and **Accessibility** in **System Settings → Privacy & Security**.
 
 ## Build from source
@@ -111,4 +128,4 @@ Swift Package Manager fetches the one dependency, [FluidAudio](https://github.co
 
 ## License
 
-MySteno's code is released under the [MIT License](LICENSE). The speech models are not part of this repository and keep their own licenses: NVIDIA Parakeet Unified EN 0.6B is under the [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/), and Cohere Transcribe 03-2026 is under Apache 2.0. MySteno downloads Core ML conversions of both published by FluidInference on Hugging Face.
+MySteno's code is released under the [MIT License](LICENSE). The speech models are not part of this repository and keep their own licenses: NVIDIA Parakeet Unified EN 0.6B is under the [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/), Cohere Transcribe 2.0 is under Apache 2.0, and the NVIDIA Parakeet CTC 110M model used for vocabulary is under CC-BY-4.0. MySteno downloads Core ML conversions published by FluidInference on Hugging Face.

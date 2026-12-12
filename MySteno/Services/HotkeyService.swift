@@ -107,7 +107,7 @@ final class HotkeyService {
     }
 
     func refresh() {
-        accessibilityGranted = AXIsProcessTrusted()
+        updateAccessibilityGranted(AXIsProcessTrusted())
         guard accessibilityGranted else {
             stop()
             return
@@ -146,9 +146,13 @@ final class HotkeyService {
         AXIsProcessTrustedWithOptions(options)
     }
 
+    private func updateAccessibilityGranted(_ granted: Bool) {
+        if accessibilityGranted != granted { accessibilityGranted = granted }
+    }
+
     private func installTap() {
         stop()
-        accessibilityGranted = AXIsProcessTrusted()
+        updateAccessibilityGranted(AXIsProcessTrusted())
         guard accessibilityGranted else { return }
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
@@ -192,7 +196,7 @@ final class HotkeyService {
         )
 
         guard let tap else {
-            accessibilityGranted = false
+            updateAccessibilityGranted(false)
             return
         }
 

@@ -11,11 +11,14 @@ struct PreferencesView: View {
             TranscriptionPreferencesView()
                 .tabItem { Label("Transcription", systemImage: "waveform") }
 
+            VocabularyPreferencesView()
+                .tabItem { Label("Vocabulary", systemImage: "character.book.closed") }
+
             ShortcutPreferencesView()
                 .tabItem { Label("Shortcut", systemImage: "keyboard") }
         }
         .environment(model)
-        .frame(width: 600, height: 500)
+        .frame(width: 600, height: 560)
         .padding(20)
     }
 }
@@ -130,6 +133,18 @@ private struct TranscriptionPreferencesView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Accuracy transcripts") {
+                Toggle("Remove filler words and false starts", isOn: Binding(
+                    get: { model.transcription.removesFillerWords },
+                    set: { model.transcription.setRemovesFillerWords($0) }
+                ))
+                .disabled(model.jobsAreRunning)
+
+                Text("Accuracy leaves out words like “um” and “uh” and repeated false starts. Turn this off to keep every spoken word. Speed transcripts are not affected.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Audio duration limit") {
                 LabeledContent("Maximum duration") {
                     HStack(spacing: 5) {
@@ -199,7 +214,7 @@ private struct TranscriptionPreferencesView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Accuracy is only a small improvement over Speed. On clear speech they are about equally accurate; Accuracy mainly helps with background noise and heavy accents. It takes a second or more per dictation instead of a fraction of a second, downloads 2.2 GB, and may slow down other apps on a Mac with \(Self.physicalMemoryGigabytes) GB of memory. \(Self.recommendedAccuracyMemoryGigabytes) GB or more is recommended.")
+            Text("Accuracy is only a small improvement over Speed. On clear speech they are about equally accurate; Accuracy mainly helps with background noise and heavy accents. It takes up to a second per dictation instead of a fraction of a second, downloads 4 GB, and may slow down other apps on a Mac with \(Self.physicalMemoryGigabytes) GB of memory. \(Self.recommendedAccuracyMemoryGigabytes) GB or more is recommended.")
         }
     }
 
@@ -241,6 +256,17 @@ private struct TranscriptionPreferencesView: View {
                 Text(option.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if option == .accuracy, !state.isInstalled, model.transcription.hasLegacyAccuracyModel {
+                    HStack(spacing: 6) {
+                        Text("The previous Accuracy model (2.2 GB) is still on this Mac. Adding Accuracy replaces it.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Button("Remove Old Model") {
+                            model.removeLegacyAccuracyModel()
+                        }
+                        .font(.caption2)
+                    }
+                }
                 if let error = model.transcription.errorMessage(for: option) {
                     Text(error)
                         .font(.caption2)

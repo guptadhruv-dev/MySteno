@@ -62,13 +62,17 @@ final class AudioInputDeviceStore {
     }
 
     func refresh() {
+        let refreshed: [AudioInputDevice]
+        let refreshError: String?
         do {
-            devices = try availableDevices()
-            errorMessage = nil
+            refreshed = try availableDevices()
+            refreshError = nil
         } catch {
-            devices = []
-            errorMessage = error.localizedDescription
+            refreshed = []
+            refreshError = error.localizedDescription
         }
+        if devices != refreshed { devices = refreshed }
+        if errorMessage != refreshError { errorMessage = refreshError }
     }
 
     private func availableDevices() throws -> [AudioInputDevice] {

@@ -25,6 +25,14 @@ struct MyStenoApp: App {
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(SetupGuide.isCompleted ? .suppressed : .presented)
         .restorationBehavior(.disabled)
+
+        Window("Correct Transcript", id: CorrectionWindow.id) {
+            CorrectionView()
+                .environment(model)
+        }
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
     }
 
 }

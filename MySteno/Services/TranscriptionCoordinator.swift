@@ -3,7 +3,7 @@ import FluidAudio
 import Foundation
 import OSLog
 
-enum TranscriptionModel: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum TranscriptionModel: String, CaseIterable, Identifiable, Sendable {
     case speed
     case accuracy
 
@@ -19,7 +19,7 @@ enum TranscriptionModel: String, CaseIterable, Identifiable, Sendable {
     var detail: String {
         switch self {
         case .speed: "Parakeet Unified · fast local transcription"
-        case .accuracy: "Cohere Transcribe · about 2.19 GB"
+        case .accuracy: "Cohere Transcribe 2 · about 4 GB"
         }
     }
 }
@@ -64,6 +64,23 @@ enum ModelLifecycleState: Equatable {
     }
 }
 
+private nonisolated struct EngineTranscript: Sendable {
+    let text: String
+    let tokenTimings: [TokenTiming]
+    let audio: [Float]
+}
+
+private extension EngineTranscript {
+    nonisolated init(_ result: CoherePipeline.TranscriptionResult, audio: [Float]) {
+        self.init(text: result.text, tokenTimings: result.tokenTimings ?? [], audio: audio)
+    }
+}
+
+nonisolated struct TranscriptionOutput: Sendable {
+    let text: String
+    let sightedTerms: Set<String>
+}
+
 private actor SpeedTranscriptionEngine {
     private static let trailingSilence = [Float](
         repeating: 0,
@@ -79,13 +96,14 @@ private actor SpeedTranscriptionEngine {
         manager = loadedManager
     }
 
-    fileprivate func transcribe(_ samples: ArraySlice<Float>) async throws -> String {
+    fileprivate func transcribe(_ samples: ArraySlice<Float>) async throws -> EngineTranscript {
         guard let manager else { throw TranscriptionCoordinatorError.modelNotReady(.speed) }
         var padded: [Float] = []
         padded.reserveCapacity(samples.count + Self.trailingSilence.count)
         padded.append(contentsOf: samples)
         padded.append(contentsOf: Self.trailingSilence)
-        return try await manager.transcribe(padded)
+        let result = try await manager.transcribeWithTimings(padded)
+        return EngineTranscript(text: result.text, tokenTimings: result.tokenTimings, audio: padded)
     }
 }
 
@@ -113,8 +131,10 @@ private actor AccuracyTranscriptionEngine {
                 encoderDir: modelDirectory,
                 decoderDir: modelDirectory,
                 vocabDir: modelDirectory,
-                decoderVariant: .v3,
-                computeUnits: .cpuAndNeuralEngine
+                model: .transcribe2,
+                computeUnits: .cpuAndNeuralEngine,
+                wordTimestamps: true,
+                alignmentComputeUnits: .cpuOnly
             )
         }
         preparationTask = task
@@ -158,18 +178,25 @@ private actor AccuracyTranscriptionEngine {
         }
     }
 
-    fileprivate func transcribe(_ samples: [Float]) async throws -> CoherePipeline.TranscriptionResult {
+    fileprivate func transcribe(
+        _ samples: [Float],
+        mode: CohereAsrConfig.TranscriptMode
+    ) async throws -> CoherePipeline.TranscriptionResult {
         guard let models else { throw TranscriptionCoordinatorError.modelNotReady(.accuracy) }
         let result = try await pipeline.transcribe(
             audio: samples,
             models: models,
-            language: .english
+            language: .english,
+            transcriptMode: mode
         )
         let duration = Double(samples.count) / AudioFormatConfiguration.sampleRate
         let rtfx = result.totalSeconds > 0 ? duration / result.totalSeconds : 0
         Self.logger.info(
-            "Cohere duration=\(duration, format: .fixed(precision: 3), privacy: .public)s encoder=\(result.encoderSeconds, format: .fixed(precision: 3), privacy: .public)s decoder=\(result.decoderSeconds, format: .fixed(precision: 3), privacy: .public)s total=\(result.totalSeconds, format: .fixed(precision: 3), privacy: .public)s tokens=\(result.tokenIds.count, privacy: .public) rtfx=\(rtfx, format: .fixed(precision: 2), privacy: .public)"
+            "Cohere duration=\(duration, format: .fixed(precision: 3), privacy: .public)s encoder=\(result.encoderSeconds, format: .fixed(precision: 3), privacy: .public)s decoder=\(result.decoderSeconds, format: .fixed(precision: 3), privacy: .public)s alignment=\(result.alignmentSeconds, format: .fixed(precision: 3), privacy: .public)s total=\(result.totalSeconds, format: .fixed(precision: 3), privacy: .public)s tokens=\(result.tokenIds.count, privacy: .public) rtfx=\(rtfx, format: .fixed(precision: 2), privacy: .public)"
         )
+        if let alignmentError = result.alignmentError {
+            Self.logger.error("Cohere word timings unavailable: \(alignmentError, privacy: .public)")
+        }
         return result
     }
 }
@@ -181,6 +208,7 @@ final class TranscriptionCoordinator {
         category: "TranscriptionCoordinator"
     )
     private static let speedModelVariant = "offline"
+    private static let removesFillerWordsKey = "accuracyRemovesFillerWords"
     private static let accuracyWindowSampleCount = 20 * CohereAsrConfig.sampleRate
     private static let accuracyOverlapSampleCount = 4 * CohereAsrConfig.sampleRate
     private static let accuracyMinimumWindowSampleCount = 4 * CohereAsrConfig.sampleRate
@@ -189,6 +217,8 @@ final class TranscriptionCoordinator {
     private(set) var defaultModel: TranscriptionModel
     private(set) var states: [TranscriptionModel: ModelLifecycleState] = [:]
     private(set) var transcriptionWarning: String?
+    private(set) var accuracyUpdateNotice: String?
+    private(set) var removesFillerWords = UserDefaults.standard.object(forKey: removesFillerWordsKey) as? Bool ?? true
 
     private var speedEngine: SpeedTranscriptionEngine?
     private var accuracyEngine: AccuracyTranscriptionEngine?
@@ -226,6 +256,9 @@ final class TranscriptionCoordinator {
 
     func bootstrap() async throws {
         refreshInstalledStates()
+        if defaultModel == .accuracy, states[.accuracy]?.isInstalled != true, hasLegacyAccuracyModel {
+            accuracyUpdateNotice = "Accuracy now uses Cohere Transcribe 2, which is faster and uses less memory. Add it again in Preferences → Transcription (4 GB download); the previous Accuracy model is removed when the new one is installed."
+        }
         if installedModels.isEmpty {
             try await install(.speed)
             return
@@ -312,7 +345,8 @@ final class TranscriptionCoordinator {
         case .speed:
             ModelHub.clearCache(for: .parakeetUnified, directory: modelsBase)
         case .accuracy:
-            ModelHub.clearCache(for: .cohereTranscribeCoreml, directory: modelsBase)
+            ModelHub.clearCache(for: .cohereTranscribe2Coreml, directory: modelsBase)
+            try removeLegacyAccuracyModel()
         }
         states[model] = .notInstalled
 
@@ -324,23 +358,34 @@ final class TranscriptionCoordinator {
         }
     }
 
-    func transcribe(_ preparedSpeech: PreparedSpeech) async throws -> String {
+    func transcribe(
+        _ preparedSpeech: PreparedSpeech,
+        vocabulary: VocabularyPlan? = nil,
+        booster: VocabularyBooster? = nil
+    ) async throws -> TranscriptionOutput {
         transcriptionWarning = nil
         var paragraphs: [String] = []
+        var sightedTerms = Set<String>()
         paragraphs.reserveCapacity(preparedSpeech.paragraphRanges.count)
+        let boosting = vocabulary.flatMap { plan in booster.map { (plan, $0) } }
 
         for index in preparedSpeech.paragraphRanges.indices {
             try Task.checkCancellation()
             let paragraph: String
             switch selectedModel {
             case .speed:
-                paragraph = try await transcribeSpeedParagraph(
+                let transcript = try await transcribeSpeedParagraph(
                     preparedSpeech.samples[preparedSpeech.paragraphRanges[index]]
                 )
+                let boosted = await applyVocabulary(boosting, to: transcript)
+                sightedTerms.formUnion(boosted.sightedTerms)
+                paragraph = boosted.text.trimmingCharacters(in: .whitespacesAndNewlines)
             case .accuracy:
                 paragraph = try await transcribeAccuracyParagraph(
                     preparedSpeech,
-                    paragraphIndex: index
+                    paragraphIndex: index,
+                    boosting: boosting,
+                    sightedTerms: &sightedTerms
                 )
             }
             if !paragraph.isEmpty {
@@ -348,14 +393,55 @@ final class TranscriptionCoordinator {
             }
         }
 
-        return try requireText(
+        let text = try requireText(
             paragraphs.joined(separator: "\n\n"),
             model: selectedModel
         )
+        return TranscriptionOutput(text: text, sightedTerms: sightedTerms)
+    }
+
+    private func applyVocabulary(
+        _ boosting: (plan: VocabularyPlan, booster: VocabularyBooster)?,
+        to transcript: EngineTranscript
+    ) async -> TranscriptionOutput {
+        guard let boosting, !boosting.plan.isEmpty else {
+            return TranscriptionOutput(text: transcript.text, sightedTerms: [])
+        }
+        do {
+            let outcome = try await boosting.booster.apply(
+                boosting.plan,
+                to: transcript.text,
+                tokenTimings: transcript.tokenTimings,
+                audio: transcript.audio
+            )
+            return TranscriptionOutput(text: outcome.text, sightedTerms: outcome.sightedTerms)
+        } catch {
+            transcriptionWarning = "Your vocabulary was not applied to this transcript: \(error.localizedDescription)"
+            Self.logger.error("Vocabulary failed: \(error.localizedDescription, privacy: .public)")
+            return TranscriptionOutput(text: transcript.text, sightedTerms: [])
+        }
     }
 
     func clearProcessingWarnings() {
         transcriptionWarning = nil
+    }
+
+    func setRemovesFillerWords(_ enabled: Bool) {
+        removesFillerWords = enabled
+        userDefaults.set(enabled, forKey: Self.removesFillerWordsKey)
+    }
+
+    private var accuracyTranscriptMode: CohereAsrConfig.TranscriptMode {
+        removesFillerWords ? .clean : .verbatim
+    }
+
+    func clearAccuracyUpdateNotice() {
+        accuracyUpdateNotice = nil
+    }
+
+    func removeLegacyAccuracy() throws {
+        try removeLegacyAccuracyModel()
+        accuracyUpdateNotice = nil
     }
 
     func canDelete(_ model: TranscriptionModel, jobsAreRunning: Bool) -> Bool {
@@ -404,13 +490,13 @@ final class TranscriptionCoordinator {
         }
     }
 
-    private func transcribeSpeedParagraph(_ samples: ArraySlice<Float>) async throws -> String {
+    private func transcribeSpeedParagraph(_ samples: ArraySlice<Float>) async throws -> EngineTranscript {
         do {
             try await prepare(.speed)
-            guard let text = try await speedEngine?.transcribe(samples) else {
+            guard let transcript = try await speedEngine?.transcribe(samples) else {
                 throw TranscriptionCoordinatorError.emptyTranscript(.speed)
             }
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return transcript
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -422,7 +508,9 @@ final class TranscriptionCoordinator {
 
     private func transcribeAccuracyParagraph(
         _ preparedSpeech: PreparedSpeech,
-        paragraphIndex: Int
+        paragraphIndex: Int,
+        boosting: (plan: VocabularyPlan, booster: VocabularyBooster)?,
+        sightedTerms: inout Set<String>
     ) async throws -> String {
         do {
             try await prepare(.accuracy)
@@ -432,7 +520,9 @@ final class TranscriptionCoordinator {
             let text = try await transcribeAccuracyUnits(
                 preparedSpeech,
                 paragraphIndex: paragraphIndex,
-                engine: engine
+                engine: engine,
+                boosting: boosting,
+                sightedTerms: &sightedTerms
             )
             states[.accuracy] = .ready
             return text
@@ -448,32 +538,43 @@ final class TranscriptionCoordinator {
     private func transcribeAccuracyUnits(
         _ preparedSpeech: PreparedSpeech,
         paragraphIndex: Int,
-        engine: AccuracyTranscriptionEngine
+        engine: AccuracyTranscriptionEngine,
+        boosting: (plan: VocabularyPlan, booster: VocabularyBooster)?,
+        sightedTerms: inout Set<String>
     ) async throws -> String {
         let samples = preparedSpeech.samples[preparedSpeech.paragraphRanges[paragraphIndex]]
         if samples.count <= CohereAsrConfig.maxSamples {
-            let result = try await engine.transcribe(Array(samples))
+            let audio = Array(samples)
+            let result = try await engine.transcribe(audio, mode: accuracyTranscriptMode)
             if result.cappedWindows == 0 {
-                return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let boosted = await applyVocabulary(boosting, to: EngineTranscript(result, audio: audio))
+                sightedTerms.formUnion(boosted.sightedTerms)
+                return boosted.text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
         let window = samples.count <= CohereAsrConfig.maxSamples
             ? min(Self.accuracyWindowSampleCount, max(8 * CohereAsrConfig.sampleRate, samples.count * 3 / 5))
             : Self.accuracyWindowSampleCount
-        return try await stitchedAccuracyWords(
+        let stitched = try await stitchedAccuracyWords(
             samples,
             window: window,
             overlap: Self.accuracyOverlapSampleCount,
-            engine: engine
+            engine: engine,
+            boosting: boosting.map { ($0.plan.withoutRules, $0.booster) },
+            sightedTerms: &sightedTerms
         )
         .joined(separator: " ")
+        guard let rules = boosting?.plan.rules else { return stitched }
+        return VocabularyText.applying(rules, to: stitched).text
     }
 
     private func stitchedAccuracyWords(
         _ samples: ArraySlice<Float>,
         window: Int,
         overlap: Int,
-        engine: AccuracyTranscriptionEngine
+        engine: AccuracyTranscriptionEngine,
+        boosting: (plan: VocabularyPlan, booster: VocabularyBooster)?,
+        sightedTerms: inout Set<String>
     ) async throws -> [String] {
         let sampleRate = CohereAsrConfig.sampleRate
         let hop = max(sampleRate, window - overlap)
@@ -484,7 +585,8 @@ final class TranscriptionCoordinator {
             try Task.checkCancellation()
             let end = min(start + window, samples.endIndex)
             let chunk = samples[start..<end]
-            let result = try await engine.transcribe(Array(chunk))
+            let audio = Array(chunk)
+            let result = try await engine.transcribe(audio, mode: accuracyTranscriptMode)
             let words: [String]
             if result.cappedWindows > 0, window > Self.accuracyMinimumWindowSampleCount {
                 let nextWindow = max(Self.accuracyMinimumWindowSampleCount, window * 3 / 5)
@@ -492,13 +594,17 @@ final class TranscriptionCoordinator {
                     chunk,
                     window: nextWindow,
                     overlap: min(overlap, max(sampleRate, nextWindow / 5)),
-                    engine: engine
+                    engine: engine,
+                    boosting: boosting,
+                    sightedTerms: &sightedTerms
                 )
             } else {
                 if result.cappedWindows > 0 {
                     transcriptionWarning = "Accuracy reached its per-window decoding limit during very dense speech, so words may be missing in one section."
                 }
-                words = result.text.split(whereSeparator: \.isWhitespace).map(String.init)
+                let boosted = await applyVocabulary(boosting, to: EngineTranscript(result, audio: audio))
+                sightedTerms.formUnion(boosted.sightedTerms)
+                words = boosted.text.split(whereSeparator: \.isWhitespace).map(String.init)
             }
             merged = TranscriptStitcher.merged(merged, words)
             if end >= samples.endIndex { break }
@@ -541,63 +647,47 @@ final class TranscriptionCoordinator {
     }
 
     private var accuracyDirectory: URL {
-        modelsBase.appendingPathComponent(Repo.cohereTranscribeCoreml.folderName, isDirectory: true)
+        modelsBase.appendingPathComponent(Repo.cohereTranscribe2Coreml.folderName, isDirectory: true)
     }
 
     private var accuracyModelsExist: Bool {
-        ModelNames.CohereTranscribe.requiredModels.allSatisfy {
+        ModelNames.CohereTranscribe.requiredModelsWithWordTimestamps.allSatisfy {
             FileManager.default.fileExists(atPath: accuracyDirectory.appendingPathComponent($0).path)
         }
     }
 
-    private func downloadAccuracyModels() async throws {
-        let repositoryRoot = modelsBase.appendingPathComponent(
-            "cohere-transcribe",
-            isDirectory: true
-        )
-        let downloads: [(name: String, start: Double, weight: Double)] = [
-            (ModelNames.CohereTranscribe.encoderCompiledFile, 0, 0.84),
-            (ModelNames.CohereTranscribe.decoderCacheExternalV3CompiledFile, 0.84, 0.15),
-        ]
+    private var legacyAccuracyRoot: URL {
+        modelsBase.appendingPathComponent("cohere-transcribe", isDirectory: true)
+    }
 
-        for download in downloads
-        where !FileManager.default.fileExists(
-            atPath: accuracyDirectory.appendingPathComponent(download.name).path
-        ) {
-            try await ModelHub.download(
-                .cohereTranscribeCoreml,
-                subdirectory: "q8/\(download.name)",
-                to: repositoryRoot
-            ) { [weak self] progress in
-                let fraction = download.start + progress.fractionCompleted * download.weight
-                Task { @MainActor [weak self] in
-                    self?.updateDownloadProgress(.accuracy, fraction)
-                }
+    var hasLegacyAccuracyModel: Bool {
+        FileManager.default.fileExists(atPath: legacyAccuracyRoot.path)
+    }
+
+    private func removeLegacyAccuracyModel() throws {
+        guard hasLegacyAccuracyModel else { return }
+        try FileManager.default.removeItem(at: legacyAccuracyRoot)
+        Self.logger.notice("Removed the Cohere Transcribe 03-2026 model")
+    }
+
+    private func downloadAccuracyModels() async throws {
+        try await ModelHub.download(.cohereTranscribe2Coreml, to: modelsBase) { [weak self] progress in
+            Task { @MainActor [weak self] in
+                self?.updateDownloadProgress(.accuracy, progress.fractionCompleted)
             }
         }
-
-        try FileManager.default.createDirectory(
-            at: accuracyDirectory,
-            withIntermediateDirectories: true
-        )
-        let vocabularyURL = accuracyDirectory.appendingPathComponent(
-            ModelNames.CohereTranscribe.vocab
-        )
-        if !FileManager.default.fileExists(atPath: vocabularyURL.path) {
-            let remoteURL = try ModelRegistry.resolveModel(
-                Repo.cohereTranscribeCoreml.remotePath,
-                ModelNames.CohereTranscribe.vocab
-            )
-            let vocabulary = try await ModelHub.fetchFile(
-                from: remoteURL,
-                description: ModelNames.CohereTranscribe.vocab
-            )
-            try vocabulary.write(to: vocabularyURL, options: .atomic)
+        do {
+            try removeLegacyAccuracyModel()
+            accuracyUpdateNotice = nil
+        } catch {
+            Self.logger.error("Removing the previous Accuracy model failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     private func updateDownloadProgress(_ model: TranscriptionModel, _ fraction: Double) {
-        guard case .downloading = states[model] else { return }
+        guard case .downloading(let current) = states[model],
+              Int(fraction * 100) != Int(current * 100)
+        else { return }
         states[model] = .downloading(fraction)
     }
 
