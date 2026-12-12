@@ -1,3 +1,5 @@
+<img src="MySteno/Assets.xcassets/AppIcon.appiconset/AppIcon256.png" alt="MySteno app icon" width="96">
+
 # MySteno
 
 **Fast, accurate, private dictation for your Mac.** Press a shortcut, speak, press it again, and your words appear wherever you're typing. Everything runs on your Mac. No account, no subscription, no internet needed after setup, and nothing you say ever leaves your computer.
@@ -40,7 +42,7 @@ On clean audio (`test-clean`), both models perform nearly identically per file (
 
 ## Install
 
-Download the latest build from [Releases](../../releases) (available soon), or [build from source](#build-from-source).
+Download `MySteno.zip` from the [latest release](../../releases/latest), or [build from source](#build-from-source).
 
 1. Unzip `MySteno.zip` and move `MySteno.app` to `/Applications`.
 2. Open it. A welcome window walks you through setup while the Speed model downloads: allow the microphone, then turn on MySteno under **Accessibility** so the shortcut works in every app and MySteno can paste for you. Each step ticks off by itself, and you can try a dictation right there.
