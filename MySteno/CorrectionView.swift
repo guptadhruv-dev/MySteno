@@ -2,8 +2,8 @@ import SwiftUI
 
 enum CorrectionWindow {
     static let id = "correct-transcript"
-}
-How are you doing?
+}
+
 struct CorrectionView: View {
     @Environment(MyStenoModel.self) private var model
     @State private var selectedID: TranscriptEntry.ID?
@@ -16,7 +16,7 @@ struct CorrectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if model.transcriptHistory.isEmpty {
+            if model.transcriptHistory.isEmpty {
                 ContentUnavailableView(
                     "No Transcripts",
                     systemImage: "text.badge.checkmark",
